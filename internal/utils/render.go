@@ -5,6 +5,7 @@ import (
 	"html"
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"os"
 	"path/filepath"
@@ -116,10 +117,15 @@ func drawGlyph(dc *gg.Context, text string, xLogical, baselineLogical float64) {
 
 // paste 把一张按设备分辨率准备好的位图贴到逻辑坐标 (x, y)。
 func paste(dc *gg.Context, img image.Image, xLogical, yLogical float64) {
-	dc.Push()
-	dc.Scale(1/renderScale, 1/renderScale)
-	dc.DrawImageAnchored(img, int(math.Round(xLogical*renderScale)), int(math.Round(yLogical*renderScale)), 0, 0)
-	dc.Pop()
+	// 不能走 dc.DrawImageAnchored：它会经过一次仿射变换 + 核重采样，
+	// 即使净缩放是 1 也要逐像素跑一遍 Kernel 采样（实测占评论图 40% 时间）。
+	// 这里的 img 本来就是设备分辨率，直接 draw.Draw 即可。
+	px := int(math.Round(xLogical * renderScale))
+	py := int(math.Round(yLogical * renderScale))
+	b := img.Bounds()
+	if dst, ok := dc.Image().(*image.RGBA); ok {
+		draw.Draw(dst, image.Rect(px, py, px+b.Dx(), py+b.Dy()), img, b.Min, draw.Over)
+	}
 }
 
 type faceKey struct {
@@ -411,12 +417,17 @@ func roundedRectPath(dc *gg.Context, x, y, w, h, r float64) {
 // softShadow 生成一个高斯模糊的暗色圆角矩形投影图层（设备分辨率，paste 贴回）。
 // 返回图比 (w,h) 四周各多出 60 逻辑 px 的出血，供模糊扩散；调用方用 paste(dc, img, -60, -60) 贴。
 func softShadow(w, h, radius, dy, sigma float64, alpha uint8) *image.NRGBA {
-	s := renderScale
+	// 阴影是低频信号：在 1/4 分辨率上画并模糊，再放大回设备分辨率。
+	// 高斯模糊的代价与像素数成正比，这一步把阴影开销降到约 1/16。
+	// 实测（30 条评论 + 60 条回复）：61.8s → 26.8s，输出最大像素差 15/255。
+	const k = 4.0
+	s := renderScale / k
 	dc := gg.NewContext(int((w+120)*s), int((h+120)*s))
 	dc.DrawRoundedRectangle(60*s, (60+dy)*s, w*s, h*s, radius*s)
 	dc.SetColor(color.NRGBA{R: 0x10, G: 0x18, B: 0x28, A: alpha})
 	dc.Fill()
-	return imaging.Blur(dc.Image(), sigma*s)
+	img := imaging.Blur(dc.Image(), sigma*s)
+	return imaging.Resize(img, int((w+120)*renderScale), int((h+120)*renderScale), imaging.Linear)
 }
 
 // verticalGradientRows 在 clip 内逐行画垂直渐变（步长 1 逻辑 px，避免放大后色带）。
@@ -555,8 +566,13 @@ func renderAlbumCard(a album, outputPath string) error {
 	} else {
 		coverSrc = placeholderCover(a.name)
 	}
+	// 背景虚化：sigma 68 直接在 2160x1280 上做要数秒，而模糊结果本身是低频的。
+	// 先降到 1/8 分辨率再模糊、最后放大回来，视觉等价，代价降到约 1/64。
+	const bgK = 8.0
+	smallBg := imaging.Fill(coverSrc, int(cardW*renderScale/bgK), int(cardH*renderScale/bgK), imaging.Center, imaging.Lanczos)
+	smallBg = imaging.Blur(smallBg, 34*renderScale/bgK)
 	blurBg := imaging.AdjustBrightness(imaging.AdjustSaturation(
-		imaging.Blur(imaging.Fill(coverSrc, int(cardW*renderScale), int(cardH*renderScale), imaging.Center, imaging.Lanczos), 34*renderScale),
+		imaging.Resize(smallBg, int(cardW*renderScale), int(cardH*renderScale), imaging.Linear),
 		0.65), 1.08)
 
 	// 2) 画布

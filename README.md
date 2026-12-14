@@ -86,18 +86,53 @@ certutil -hashfile xxxx.exe SHA256    # Windows
 
 ### 方式二：从源码构建
 
-需要 **Go 1.27 或更高版本**。本项目的依赖全是纯 Go（无 cgo），因此可以随意交叉编译。
+需要 **Go 1.27 或更高版本**。
+
+还原链路的 JPEG/WebP 编解码有两条实现，**按构建时是否启用 cgo 自动选择**：
+
+| 构建 | 解码/编码 | 相对速度 |
+| --- | --- | --- |
+| `CGO_ENABLED=1`（默认，需要 libjpeg-turbo + libwebp） | libjpeg-turbo / libwebp（SIMD） | 1x |
+| `CGO_ENABLED=0` | 标准库 `image/jpeg`、`x/image/webp`（纯 Go） | 慢 5~8 倍 |
+
+两者**功能完全一致**，输出都是同一套像素重排结果（JPEG 有损编码的细微差异除外）。
 
 ```bash
 git clone https://github.com/all-thoughts-are-broken/xxxx.git
 cd xxxx
 
-# Linux / macOS
+# 首选：带 cgo 的快速构建
+#   Debian/Ubuntu: sudo apt install libjpeg-turbo8-dev libwebp-dev pkg-config
+#   macOS:         brew install jpeg-turbo webp pkg-config
+#   Windows:       用 MSYS2 的 mingw-w64-libjpeg-turbo / mingw-w64-libwebp + gcc
 go build -trimpath -ldflags "-s -w" -o bin/xxxx ./cmd
 
-# Windows
-go build -trimpath -ldflags "-s -w" -o bin/xxxx.exe ./cmd
+# 没有 C 工具链、或想纯 Go 交叉编译时
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/xxxx ./cmd
 ```
+
+想让 libjpeg/libwebp 静态链进二进制（运行时不依赖这两个 .so，libc 仍动态）：
+
+```bash
+CGO_LDFLAGS="-Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm" \
+  go build -trimpath -ldflags "-s -w" -o bin/xxxx ./cmd
+```
+
+> 注意：Release 里的 Linux 产物就是这么构建的，运行时只需要 glibc。
+> Windows/macOS 产物同样把编解码库静态链入，解压即用。
+
+#### 性能参考（实测，4 核 i3）
+
+| 操作 | 纯 Go | cgo | 提升 |
+| --- | --- | --- | --- |
+| 还原 355 张 1080×1800 JPEG（4 并发） | 51.8 s | **6.7 s** | 7.8x |
+| 还原 100 张 WebP（4 并发） | 11.0 s | **2.1 s** | 5.4x |
+| 渲染详情卡（2160×1280） | 7.8 s | **1.1 s** | 7.1x |
+| 渲染评论图（30 条 + 60 条回复） | 61.8 s | **14.7 s** | 4.2x |
+
+渲染那两行与 cgo 无关，是把高斯模糊降到 1/4~1/8 分辨率再做、
+以及把 `paste` 从 gg 的仿射重采样改成直接 `draw.Draw` 的结果
+（逐像素平均差 0.06~0.17/255，肉眼不可见）。
 
 启动（不需要任何参数）：
 

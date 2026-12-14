@@ -98,6 +98,28 @@ func decodeWithSegments(task DecodeAndSaveTask, segments int) error {
 		return fmt.Errorf("还原图片: 不支持写出 %q 格式（webp 只能读不能写），请把输出改为 .jpg 或 .png", ext)
 	}
 
+	// 输出是 JPEG 时先试 C 快路径：解码 + 分段重排 + 编码在 C 里一次做完，
+	// 不建中间整图、不做色彩空间来回转换。输入不是 jpeg/webp 时
+	// fastRestoreJPEG 返回 handled=false，自动回退到下面的纯 Go 路径。
+	if ext == ".jpg" || ext == ".jpeg" {
+		if err := EnsureDir(filepath.Dir(task.DecodedSavePath)); err != nil {
+			return err
+		}
+		tmp := task.DecodedSavePath + ".part"
+		handled, ferr := fastRestoreJPEG(task.ImgSrcPath, tmp, segments)
+		if handled {
+			if ferr != nil {
+				_ = os.Remove(tmp)
+				return fmt.Errorf("还原图片: 写出 %q 失败: %w", task.DecodedSavePath, ferr)
+			}
+			if rerr := os.Rename(tmp, task.DecodedSavePath); rerr != nil {
+				_ = os.Remove(tmp)
+				return fmt.Errorf("还原图片: 落盘 %q 失败: %w", task.DecodedSavePath, rerr)
+			}
+			return nil
+		}
+	}
+
 	src, err := imaging.Open(task.ImgSrcPath)
 	if err != nil {
 		return fmt.Errorf("还原图片: 打开 %q 失败: %w", task.ImgSrcPath, err)

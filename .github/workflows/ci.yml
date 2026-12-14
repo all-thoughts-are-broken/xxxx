@@ -20,6 +20,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # cgo 快路径（libjpeg-turbo / libwebp）需要这两个开发包；
+      # 没有它们时 go build 会在 pkg-config 阶段失败，所以 CI 必须装。
+      - name: 安装 cgo 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libjpeg-turbo8-dev libwebp-dev pkg-config
+
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -33,4 +40,27 @@ jobs:
         run: go vet ./...
 
       - name: go test
+        run: go test ./... -count=1
+
+  check-nocgo:
+    name: 校验（纯 Go 回退路径）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # CGO_ENABLED=0 时走纯 Go 实现（功能一致，只是慢）。这条必须一直绿：
+      # 没有 C 工具链 / 没有 libjpeg、libwebp 的机器靠它构建。
+      - name: go vet（无 cgo）
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
+
+      - name: go test（无 cgo）
+        env:
+          CGO_ENABLED: "0"
         run: go test ./... -count=1

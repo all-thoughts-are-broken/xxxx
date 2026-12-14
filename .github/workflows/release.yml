@@ -2,6 +2,10 @@ name: Release
 
 # 推一个 v* 标签即出全平台产物；也可以在 Actions 页面手动触发（手动触发时
 # 需要一个已存在的标签，否则发布步骤拿不到版本号）。
+#
+# 与 v1.0.0 的差别：这一版开启了 cgo。还原链路的 JPEG/WebP 编解码改用
+# libjpeg-turbo / libwebp（有 SIMD 汇编），实测比纯 Go 实现快 5~8 倍。
+# 代价是**不能再用纯 Go 交叉编译**，每个平台必须在原生 runner 上构建。
 on:
   push:
     tags: ["v*"]
@@ -11,19 +15,15 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: 构建 ${{ matrix.goos }}/${{ matrix.goarch }}
-    runs-on: ubuntu-latest
+  linux:
+    name: 构建 linux/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { goos: linux,   goarch: amd64, ext: "" }
-          - { goos: linux,   goarch: arm64, ext: "" }
-          - { goos: windows, goarch: amd64, ext: ".exe" }
-          - { goos: darwin,  goarch: amd64, ext: "" }
-          - { goos: darwin,  goarch: arm64, ext: "" }
-
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@v7
 
@@ -32,48 +32,163 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 纯 Go 依赖（imaging / gofpdf / pdfcpu 均无 cgo），所以可以关掉 cgo
-      # 直接交叉编译。开 cgo 会让每个平台都必须在对应系统上原生构建。
+      - name: 安装 cgo 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libjpeg-turbo8-dev libwebp-dev pkg-config
+
+      # 只把 libjpeg / libwebp 静态链进去，libc 保持动态：
+      # 这样运行时不需要额外装库，又不会踩「静态 glibc 的 getaddrinfo 依赖 NSS」的坑。
       - name: 构建
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
+          CGO_ENABLED: "1"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_LDFLAGS: "-Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm"
         run: |
-          go build -trimpath -ldflags "-s -w" -o "dist/xxxx${{ matrix.ext }}" ./cmd
+          go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
+          ldd dist/xxxx || true
 
       - name: 打包
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          NAME="xxxx_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          [ "${GITHUB_REF_TYPE}" = "tag" ] || VERSION="${VERSION:-0.0.0}"
+          NAME="xxxx_${VERSION}_linux_${{ matrix.arch }}"
           STAGE="dist/${NAME}"
 
           mkdir -p "${STAGE}/fonts"
-          cp "dist/xxxx${{ matrix.ext }}" "${STAGE}/"
+          cp dist/xxxx "${STAGE}/"
           cp config.example.json README.md README.en.md LICENSE "${STAGE}/"
           cp fonts/*.ttf fonts/README.md fonts/LICENSE-OFL.txt "${STAGE}/fonts/"
 
           cd dist
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            zip -q -r "${NAME}.zip" "${NAME}"
-          else
-            tar -czf "${NAME}.tar.gz" "${NAME}"
-          fi
+          tar -czf "${NAME}.tar.gz" "${NAME}"
           rm -rf "${NAME}"
           ls -la
 
       - uses: actions/upload-artifact@v7
         with:
-          name: xxxx-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
+          name: xxxx-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: 构建 windows/amd64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # 用 MSYS2 的 mingw-w64 库：vcpkg 的 x64-windows-static 是 MSVC 产物，
+      # 而 Go 在 Windows 上默认用 gcc（mingw）做 cgo，两者 ABI 不通。
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-libjpeg-turbo
+            mingw-w64-x86_64-libwebp
+            mingw-w64-x86_64-pkg-config
+
+      - name: 构建
+        shell: pwsh
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          $mingw = "C:\msys64\mingw64"
+          $env:PATH = "$mingw\bin;$env:PATH"
+          $env:CC = "$mingw\bin\gcc.exe"
+          $env:CGO_CFLAGS = "-I$mingw\include"
+          $env:CGO_LDFLAGS = "-L$mingw\lib -ljpeg -lwebp -lm"
+          go build -trimpath -ldflags "-s -w" -o dist/xxxx.exe ./cmd
+          if ($LASTEXITCODE -ne 0) { throw "构建失败" }
+          & "$mingw\bin\objdump.exe" -p dist\xxxx.exe | Select-String -Pattern "DLL Name" | Select-Object -First 12
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if (-not $version) { $version = "0.0.0" }
+          $name = "xxxx_${version}_windows_amd64"
+          $stage = "dist/$name"
+          New-Item -ItemType Directory -Force -Path "$stage\fonts" | Out-Null
+          Copy-Item dist\xxxx.exe $stage
+          Copy-Item config.example.json,README.md,README.en.md,LICENSE $stage
+          Copy-Item fonts\*.ttf,fonts\README.md,fonts\LICENSE-OFL.txt "$stage\fonts"
+          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxxx-windows-amd64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: 构建 darwin/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-14 }
+          - { arch: amd64, runner: macos-13 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 安装 cgo 依赖
+        run: brew install jpeg-turbo webp pkg-config
+
+      - name: 构建
+        env:
+          CGO_ENABLED: "1"
+          GOOS: darwin
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
+          otool -L dist/xxxx || true
+
+      - name: 打包
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          [ "${GITHUB_REF_TYPE}" = "tag" ] || VERSION="${VERSION:-0.0.0}"
+          NAME="xxxx_${VERSION}_darwin_${{ matrix.arch }}"
+          STAGE="dist/${NAME}"
+
+          mkdir -p "${STAGE}/fonts"
+          cp dist/xxxx "${STAGE}/"
+          cp config.example.json README.md README.en.md LICENSE "${STAGE}/"
+          cp fonts/*.ttf fonts/README.md fonts/LICENSE-OFL.txt "${STAGE}/fonts/"
+
+          cd dist
+          tar -czf "${NAME}.tar.gz" "${NAME}"
+          rm -rf "${NAME}"
+          ls -la
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxxx-darwin-${{ matrix.arch }}
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   release:
     name: 发布
-    needs: build
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
