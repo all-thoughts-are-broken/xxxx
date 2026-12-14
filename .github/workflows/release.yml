@@ -86,6 +86,9 @@ jobs:
           GOARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # cgo 的 `pkg-config: libjpeg libwebp` 指令先于 CGO_CFLAGS 生效，
+          # 所以必须让 pkg-config 能找到我们自编的那两份 .pc
+          export PKG_CONFIG_PATH="$CODEC_PREFIX/lib/pkgconfig"
           export CGO_CFLAGS="-I$CODEC_PREFIX/include"
           export CGO_LDFLAGS="-L$CODEC_PREFIX/lib -Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm"
           go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
