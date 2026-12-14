@@ -87,9 +87,11 @@ jobs:
       # 用 MSYS2 的 mingw-w64 库：vcpkg 的 x64-windows-static 是 MSVC 产物，
       # 而 Go 在 Windows 上默认用 gcc（mingw）做 cgo，两者 ABI 不通。
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: MINGW64
-          update: false
+          # 首次启动要先建 pacman keyring，update:false 时安装会在 keyring 就绪前失败
+          update: true
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-libjpeg-turbo
@@ -103,7 +105,12 @@ jobs:
           GOOS: windows
           GOARCH: amd64
         run: |
-          $mingw = "C:\msys64\mingw64"
+          # 不要硬编码 C:\msys64：setup-msys2 可能装到别处，用它的输出
+          $mingw = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "mingw64"
+          Write-Host "MSYS2 mingw64: $mingw"
+          if (-not (Test-Path "$mingw\bin\gcc.exe")) {
+            throw "找不到 $mingw\bin\gcc.exe"
+          }
           $env:PATH = "$mingw\bin;$env:PATH"
           $env:CC = "$mingw\bin\gcc.exe"
           $env:CGO_CFLAGS = "-I$mingw\include"
@@ -141,7 +148,7 @@ jobs:
       matrix:
         include:
           - { arch: arm64, runner: macos-14 }
-          - { arch: amd64, runner: macos-13 }
+          - { arch: amd64, runner: macos-15-intel }
     steps:
       - uses: actions/checkout@v7
 
