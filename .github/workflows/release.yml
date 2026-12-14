@@ -32,10 +32,50 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 安装 cgo 依赖
+      - name: 安装构建工具
         run: |
           sudo apt-get update
-          sudo apt-get install -y libjpeg-turbo8-dev libwebp-dev pkg-config
+          sudo apt-get install -y build-essential cmake nasm pkg-config
+
+      # 自己编 libjpeg-turbo / libwebp，不装发行版的 -dev 包。
+      #
+      # 原因：Ubuntu 24.04 的静态库里带着 x86 ISA 的 ELF note（x86-64-v2/v3），
+      # 静态链进 Go 二进制后，这个 note 会传播到可执行文件上，于是二进制在
+      # 只支持 x86-64-v1 的老 CPU 上直接拒绝启动：
+      #   "CPU ISA level is lower than required"
+      # 从源码用默认（基线）编译选项构建，就没有这个 note。
+      - name: 构建基线版 libjpeg-turbo / libwebp
+        run: |
+          set -euo pipefail
+          PREFIX="$RUNNER_TEMP/codecs"
+          mkdir -p "$PREFIX" src
+          cd src
+
+          curl -fsSL -o jpeg.tar.gz https://github.com/libjpeg-turbo/libjpeg-turbo/archive/refs/tags/3.2.0.tar.gz
+          tar xzf jpeg.tar.gz
+          cmake -S libjpeg-turbo-3.2.0 -B b-jpeg \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+            -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
+          cmake --build b-jpeg --parallel
+          cmake --install b-jpeg
+
+          curl -fsSL -o webp.tar.gz https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz
+          tar xzf webp.tar.gz
+          cmake -S libwebp-1.6.0 -B b-webp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+            -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF \
+            -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF \
+            -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF
+          cmake --build b-webp --parallel
+          cmake --install b-webp
+
+          ls -l "$PREFIX/lib"
+          echo "CODEC_PREFIX=$PREFIX" >> "$GITHUB_ENV"
 
       # 只把 libjpeg / libwebp 静态链进去，libc 保持动态：
       # 这样运行时不需要额外装库，又不会踩「静态 glibc 的 getaddrinfo 依赖 NSS」的坑。
@@ -44,10 +84,25 @@ jobs:
           CGO_ENABLED: "1"
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
-          CGO_LDFLAGS: "-Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm"
         run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I$CODEC_PREFIX/include"
+          export CGO_LDFLAGS="-L$CODEC_PREFIX/lib -Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm"
           go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
           ldd dist/xxxx || true
+
+      # 断言可执行文件没有要求更高的 x86 ISA（否则老 CPU 上会拒绝启动）
+      - name: 校验 ISA 基线
+        run: |
+          set -euo pipefail
+          echo "--- 机器：$(uname -m) ---"
+          if readelf -n dist/xxxx 2>/dev/null | grep -qi "ISA needed"; then
+            echo "可执行文件带有 x86 ISA 要求：" >&2
+            readelf -n dist/xxxx | grep -i "ISA" >&2
+            echo "老 CPU（x86-64-v1）上会报 'CPU ISA level is lower than required'" >&2
+            exit 1
+          fi
+          echo "OK：没有任何 x86 ISA 级别要求"
 
       - name: 打包
         run: |
