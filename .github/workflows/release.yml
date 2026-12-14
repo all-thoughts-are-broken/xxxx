@@ -282,14 +282,21 @@ jobs:
           sha256sum *.tar.gz *.zip > checksums.txt
           cat checksums.txt
 
-      - name: 创建 Release
+      - name: 创建或更新 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # 本 job 不 checkout 仓库，gh 需要显式指定目标仓库才能工作
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
-            dist/*.tar.gz dist/*.zip dist/checksums.txt
+          # 幂等：重跑同一条 tag 时覆盖产物，而不是因为「Release 已存在」直接失败
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} 已存在，覆盖上传"
+            gh release upload "${GITHUB_REF_NAME}" \
+              dist/*.tar.gz dist/*.zip dist/checksums.txt --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes \
+              dist/*.tar.gz dist/*.zip dist/checksums.txt
+          fi
