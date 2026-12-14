@@ -147,8 +147,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: macos-14 }
-          - { arch: amd64, runner: macos-15-intel }
+          # 只出 arm64：Homebrew 已停止为 Intel macOS 构建 bottles，
+          # brew install 会变成本地编译（十几分钟且不稳）。
+          # 需要 Intel 产物的话，得改成从源码编译 x86_64 的 libjpeg-turbo / libwebp。
+          - { arch: arm64, runner: macos-15 }
     steps:
       - uses: actions/checkout@v7
 
