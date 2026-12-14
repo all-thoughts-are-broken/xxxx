@@ -94,6 +94,17 @@ jobs:
           go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
           ldd dist/xxxx || true
 
+          # libwebp 的 SIMD 目标文件（-msse4.1 / -mavx2 编译）会带上
+          # GNU_PROPERTY_X86_ISA_1_NEEDED 的 note，链接时并到可执行文件上，
+          # 于是老 CPU 上加载器直接拒绝启动（"CPU ISA level is lower than required"），
+          # 尽管这些 SIMD 代码在库里都是运行时 dispatch 的。
+          # 这里把这个 note 去掉，让二进制回到 x86-64 基线。
+          if readelf -n dist/xxxx 2>/dev/null | grep -qi "ISA needed"; then
+            echo "构建产物带了 x86 ISA 要求，移除 .note.gnu.property："
+            readelf -n dist/xxxx | grep -i "ISA" || true
+            objcopy --remove-section=.note.gnu.property dist/xxxx
+          fi
+
       # 断言可执行文件没有要求更高的 x86 ISA（否则老 CPU 上会拒绝启动）
       - name: 校验 ISA 基线
         run: |
