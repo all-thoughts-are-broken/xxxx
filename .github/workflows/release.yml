@@ -17,25 +17,35 @@ permissions:
 jobs:
   linux:
     name: 构建 linux/${{ matrix.arch }}
+    # 用 Debian 12 容器构建，而不是 ubuntu-24.04 的默认工具链：
+    #  - glibc 2.36 基线，产物在 Debian 12+/Ubuntu 22.04+ 上都能跑
+    #  - gcc 12 生成的 codec 库是 x86-64 基线代码；ubuntu 24.04 的 gcc 13
+    #    编出来的 libjpeg 静态库在老 CPU（无 BMI2/AVX2）上会 SIGILL
     runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
     strategy:
       fail-fast: false
       matrix:
         include:
           - { arch: amd64, runner: ubuntu-latest }
           - { arch: arm64, runner: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
     steps:
+      # 容器里要先有 git，checkout 才能工作
+      - name: 安装构建工具
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake nasm pkg-config curl ca-certificates git xz-utils
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: 安装构建工具
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake nasm pkg-config
 
       # 自己编 libjpeg-turbo / libwebp，不装发行版的 -dev 包。
       #
