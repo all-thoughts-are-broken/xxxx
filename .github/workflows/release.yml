@@ -63,9 +63,13 @@ jobs:
 
           curl -fsSL -o webp.tar.gz https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz
           tar xzf webp.tar.gz
+          # WEBP_ENABLE_SIMD=OFF 不是保守，是必需：libwebp 的 AVX2 目标文件
+          # 在部分构建组合下会无条件执行 BMI2/AVX2 指令，在没有这些扩展的老 CPU
+          # 上直接 SIGILL（实测 sh rx 指令）。关掉之后 webp 解码仍比纯 Go 快 3.6 倍。
           cmake -S libwebp-1.6.0 -B b-webp \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DWEBP_ENABLE_SIMD=OFF \
             -DBUILD_SHARED_LIBS=OFF \
             -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
             -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF \
@@ -100,9 +104,11 @@ jobs:
           # 尽管这些 SIMD 代码在库里都是运行时 dispatch 的。
           # 这里把这个 note 去掉，让二进制回到 x86-64 基线。
           if readelf -n dist/xxxx 2>/dev/null | grep -qi "ISA needed"; then
-            echo "构建产物带了 x86 ISA 要求，移除 .note.gnu.property："
+            echo "构建产物带了 x86 ISA 要求（静态库引入），移除 .note.gnu.property："
             readelf -n dist/xxxx | grep -i "ISA" || true
             objcopy --remove-section=.note.gnu.property dist/xxxx
+            # 注意：删 note 只是让加载器别拒绝启动，指令本身仍要求真实支持。
+            # 老 CPU 上真正会 SIGILL 的是 libwebp 的 SIMD，已在上面关掉。
           fi
 
       # 断言可执行文件没有要求更高的 x86 ISA（否则老 CPU 上会拒绝启动）
