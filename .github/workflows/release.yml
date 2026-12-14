@@ -47,6 +47,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: 允许容器内使用该工作目录
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
+
       # 自己编 libjpeg-turbo / libwebp，不装发行版的 -dev 包。
       #
       # 原因：Ubuntu 24.04 的静态库里带着 x86 ISA 的 ELF note（x86-64-v2/v3），
@@ -105,7 +108,7 @@ jobs:
           export PKG_CONFIG_PATH="$CODEC_PREFIX/lib/pkgconfig"
           export CGO_CFLAGS="-I$CODEC_PREFIX/include"
           export CGO_LDFLAGS="-L$CODEC_PREFIX/lib -Wl,-Bstatic -ljpeg -lwebp -Wl,-Bdynamic -lm"
-          go build -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
+          go build -buildvcs=false -trimpath -ldflags "-s -w" -o dist/xxxx ./cmd
           ldd dist/xxxx || true
 
           # libwebp 的 SIMD 目标文件（-msse4.1 / -mavx2 编译）会带上
