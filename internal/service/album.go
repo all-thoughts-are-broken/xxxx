@@ -341,6 +341,10 @@ type RenderRequest struct {
 	OutputPath string `json:"output_path"`
 	// Scale 超采样倍率；<=0 用渲染层默认值。
 	Scale float64 `json:"scale"`
+	// CoverBlur 覆盖配置里的封面高斯模糊半径（逻辑像素）；nil 表示用配置值。
+	// 用指针区分「没传」和「显式传 0（不模糊）」—— 宿主可按会话类型决定
+	// 要不要模糊（比如群聊模糊、私聊不模糊）。
+	CoverBlur *float64 `json:"cover_blur"`
 }
 
 // RenderResult 是渲染结果。
@@ -389,6 +393,11 @@ func (s *Service) RenderAlbumDetailImage(ctx context.Context, prog ProgressFunc,
 	}
 	if len(detail.Chapters) > 0 {
 		card.Series = detail.Chapters[len(detail.Chapters)-1].Sort
+	}
+	// 封面模糊半径：请求里显式给了就用请求的（传 0 = 不模糊），否则用配置。
+	card.CoverBlur = cfg.CoverBlur
+	if req.CoverBlur != nil {
+		card.CoverBlur = *req.CoverBlur
 	}
 
 	out := req.OutputPath

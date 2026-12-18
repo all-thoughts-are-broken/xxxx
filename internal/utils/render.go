@@ -28,18 +28,6 @@ import (
 // size*renderScale 光栅化，再通过临时抵消矩阵用设备坐标绘制（drawGlyph）。
 var renderScale = 2.0
 
-// coverBlurSigma 详情卡封面的高斯模糊半径（逻辑像素）；0 = 不模糊。
-// 由 service 通过 SetCoverBlur 注入（和字体一样是包级状态，渲染本来就串行）。
-var coverBlurSigma = 0.0
-
-// SetCoverBlur 设置详情卡封面的高斯模糊半径（逻辑像素）。<=0 关闭。
-func SetCoverBlur(sigma float64) {
-	if sigma < 0 {
-		sigma = 0
-	}
-	coverBlurSigma = sigma
-}
-
 // ---------------- 字体 ----------------
 //
 // 原实现直接引用 fontRegular / fontBold 这两个变量，但它们从来没有被定义过，
@@ -589,6 +577,7 @@ type album struct {
 	chapters            []string // 章节名，按顺序；为空则不画章节行
 	reading             int      // 正在看的章节号（1-based，0=无选中），章节区高亮用
 	coverPath           string   // 为空则用占位图
+	coverBlur           float64  // 封面高斯模糊半径（逻辑像素）；0 = 不模糊
 }
 
 func renderAlbumCard(a album, outputPath string) error {
@@ -634,7 +623,7 @@ func renderAlbumCard(a album, outputPath string) error {
 
 	// 3) 圆角封面 + 白描边
 	//    cover_blur > 0 时先做高斯模糊：有的封面太露骨，直接原样发到群里不合适。
-	paste(dc, clippedCover(coverSrc, coverW, coverH, coverR, coverBlurSigma), coverX, coverY)
+	paste(dc, clippedCover(coverSrc, coverW, coverH, coverR, a.coverBlur), coverX, coverY)
 	dc.SetLineWidth(1)
 	dc.SetColor(col("#ffffff", 0.86))
 	roundedRectPath(dc, coverX+0.5, coverY+0.5, coverW-1, coverH-1, coverR)
@@ -1316,6 +1305,8 @@ type AlbumCard struct {
 	Reading int
 	// CoverPath 封面本地路径；为空则用首字占位封面。
 	CoverPath string
+	// CoverBlur 封面高斯模糊半径（逻辑像素）；0 = 不模糊。
+	CoverBlur float64
 }
 
 // RenderAlbumCard 渲染作品详情卡片并写出 PNG。
@@ -1344,6 +1335,7 @@ func RenderAlbumCard(card AlbumCard, outputPath string) error {
 		chapters:  card.Chapters,
 		reading:   card.Reading,
 		coverPath: card.CoverPath,
+		coverBlur: card.CoverBlur,
 	}, outputPath)
 }
 

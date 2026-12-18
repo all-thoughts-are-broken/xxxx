@@ -104,8 +104,7 @@ func (s *Service) SetConfig(raw []byte) (*config.Config, error) {
 	return cfg, nil
 }
 
-// syncFonts 把配置里的字体路径解析成实际存在的文件并交给渲染层，
-// 同时把渲染相关的其他设置（封面模糊等）同步过去。
+// syncFonts 把配置里的字体路径解析成实际存在的文件并交给渲染层。
 //
 // 路径可能相对于可执行文件，也可能相对工作目录，所以走 config.ResolveFont。
 func (s *Service) syncFonts(cfg *config.Config) {
@@ -113,7 +112,6 @@ func (s *Service) syncFonts(cfg *config.Config) {
 		config.ResolveFont(cfg.FontRegular),
 		config.ResolveFont(cfg.FontBold),
 	)
-	utils.SetCoverBlur(cfg.CoverBlur)
 }
 
 // clientFor 返回与当前网络配置匹配的 client，必要时重建。
