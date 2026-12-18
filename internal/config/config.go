@@ -54,6 +54,19 @@ var DefaultBaseURLs = []string{
 	"https://www.cdnplaystation6.cc",
 }
 
+// DefaultCoverBlur 详情卡封面的高斯模糊半径（逻辑像素）。0 = 不模糊。
+//
+// 有的封面比较露骨，直接原样发到群里不太合适；默认轻微模糊一下。
+// 只能模糊「详情卡里的封面」，背景本来就已强烈虚化。
+const DefaultCoverBlur = 20.0
+
+// DefaultCommentMaxPages 评论图最多抓多少页评论。
+//
+// 一页约 10 条，3 页 ≈ 30 条（与旧版 jm3-preview 的 "获取 3 页评论" 一致）。
+// 不限制时遇到评论多的作品会渲染出 1920x103190 这种巨图（实测 270 条评论
+// 要 100 秒、PNG 17 MB）。
+const DefaultCommentMaxPages = 3
+
 // DefaultPDFMaxPageHeightPt 单个 PDF 页面高度的上限（点）；0 = 不限制。
 //
 // 产品形态是「一章 = 一个只有一页的长 PDF」，所以默认不限制。
@@ -82,6 +95,15 @@ type Config struct {
 	MaxRetries   int    `json:"max_retries"`   // 单文件下载重试次数
 	SkipExisting bool   `json:"skip_existing"` // 已存在且非空的文件直接跳过（断点续传）
 	ScrambleID   int    `json:"scramble_id"`   // 默认切图阈值，可被阅读页响应覆盖
+
+	// CommentMaxPages 评论图最多抓多少页评论；0 = 不限（不建议）。
+	CommentMaxPages int `json:"comment_max_pages"`
+
+	// ---- 渲染 ----
+	// CoverBlur 详情卡封面的高斯模糊半径（逻辑像素）；0 = 不模糊。
+	CoverBlur float64 `json:"cover_blur"`
+	// SimplifyChinese 渲染前把繁体中文转成简体（评论区多为繁体）。
+	SimplifyChinese bool `json:"simplify_chinese"`
 
 	// CacheTTLDays 资源缓存（output/.cache 下的封面/头像/勋章/表情）的保留天数。
 	//
@@ -125,6 +147,9 @@ func Default() *Config {
 		MaxRetries:          3,
 		SkipExisting:        true,
 		ScrambleID:          DefaultScrambleID,
+		CommentMaxPages:     DefaultCommentMaxPages,
+		CoverBlur:           DefaultCoverBlur,
+		SimplifyChinese:     true,
 		CacheTTLDays:        0,
 		PDFMaxPageHeight:    DefaultPDFMaxPageHeightPt,
 		PDFLayout:           "single",
@@ -174,6 +199,12 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxRetries < 0 {
 		c.MaxRetries = 0
+	}
+	if c.CommentMaxPages < 0 {
+		c.CommentMaxPages = DefaultCommentMaxPages
+	}
+	if c.CoverBlur < 0 {
+		c.CoverBlur = 0
 	}
 	if c.PDFMaxPageHeight < 0 {
 		c.PDFMaxPageHeight = 0 // 0 = 不限制页高

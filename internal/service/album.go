@@ -336,6 +336,20 @@ func (s *Service) RenderAlbumDetailImage(ctx context.Context, prog ProgressFunc,
 	if len(detail.Chapters) > 0 {
 		card.Series = detail.Chapters[len(detail.Chapters)-1].Sort
 	}
+	// 界面文字（作品名/简介/标签/作者/章节名）大多是繁体，按配置转成简体。
+	if cfg.SimplifyChinese {
+		card.Name = utils.T2S(card.Name)
+		card.Desc = utils.T2S(card.Desc)
+		for i := range card.Tags {
+			card.Tags[i] = utils.T2S(card.Tags[i])
+		}
+		for i := range card.Author {
+			card.Author[i] = utils.T2S(card.Author[i])
+		}
+		for i := range card.Chapters {
+			card.Chapters[i] = utils.T2S(card.Chapters[i])
+		}
+	}
 
 	out := req.OutputPath
 	if out == "" {
@@ -368,7 +382,13 @@ func (s *Service) RenderAlbumCommentImage(ctx context.Context, prog ProgressFunc
 		cfg.CDNHost = cfg2.CDNHost
 	}
 
-	list, err := s.AlbumComments(ctx, prog, AlbumCommentsRequest{AID: req.AID, AllPages: true})
+	// 评论页数设上限：一页约 10 条，默认 3 页 ≈ 30 条（与旧版 jm3-preview 一致）。
+	// 不限的话评论多的作品会渲染出 1920x103190 这类巨图（实测 270 条评论要 100 秒、PNG 17 MB）。
+	list, err := s.AlbumComments(ctx, prog, AlbumCommentsRequest{
+		AID:      req.AID,
+		AllPages: true,
+		MaxPages: cfg.CommentMaxPages,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -377,6 +397,9 @@ func (s *Service) RenderAlbumCommentImage(ctx context.Context, prog ProgressFunc
 	title := "作品 " + itoa(req.AID) + " 评论区"
 	if detail, err := cli.AlbumDetail(ctx, req.AID); err == nil && detail.Name != "" {
 		title = trimUnicodeSpace(detail.Name) + " · 评论区"
+	}
+	if cfg.SimplifyChinese {
+		title = utils.T2S(title)
 	}
 
 	comments := make([]utils.Comment, 0, len(list.Comments))
@@ -437,6 +460,12 @@ func (s *Service) toComment(
 
 	if c.Nickname == "" {
 		c.Nickname = trimUnicodeSpace(raw.Username)
+	}
+
+	if cfg.SimplifyChinese {
+		c.Nickname = utils.T2S(c.Nickname)
+		c.LevelName = utils.T2S(c.LevelName)
+		c.Content = utils.T2SHTML(c.Content)
 	}
 
 	if cfg.CDNHost != "" {

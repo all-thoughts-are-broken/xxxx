@@ -28,6 +28,18 @@ import (
 // size*renderScale 光栅化，再通过临时抵消矩阵用设备坐标绘制（drawGlyph）。
 var renderScale = 2.0
 
+// coverBlurSigma 详情卡封面的高斯模糊半径（逻辑像素）；0 = 不模糊。
+// 由 service 通过 SetCoverBlur 注入（和字体一样是包级状态，渲染本来就串行）。
+var coverBlurSigma = 0.0
+
+// SetCoverBlur 设置详情卡封面的高斯模糊半径（逻辑像素）。<=0 关闭。
+func SetCoverBlur(sigma float64) {
+	if sigma < 0 {
+		sigma = 0
+	}
+	coverBlurSigma = sigma
+}
+
 // ---------------- 字体 ----------------
 //
 // 原实现直接引用 fontRegular / fontBold 这两个变量，但它们从来没有被定义过，
@@ -440,6 +452,34 @@ func verticalGradientRows(dc *gg.Context, x, y, w, h float64, top, bottom string
 	}
 }
 
+// clippedCover 同 clippedImage，但会在裁剪前先对填好的封面做高斯模糊（sigma 为逻辑像素）。
+func clippedCover(src image.Image, w, h, radius, blurSigma float64) image.Image {
+	filled := imaging.Fill(src, int(math.Round(w*renderScale)), int(math.Round(h*renderScale)), imaging.Center, imaging.Lanczos)
+	if blurSigma > 0 {
+		filled = blurFilledImage(filled, blurSigma*renderScale)
+	}
+	dc := newCanvas(w, h)
+	roundedRectPath(dc, 0, 0, w, h, radius)
+	dc.Clip()
+	paste(dc, filled, 0, 0)
+	return dc.Image()
+}
+
+// blurFilledImage 对已填好的整图做高斯模糊：先降到 1/4、模糊、再放大回来。
+// 模糊是低频操作，1/4 分辨率足够，代价约为全分辨率 blur 的 1/16（实测 <50ms）。
+func blurFilledImage(src *image.NRGBA, sigma float64) *image.NRGBA {
+	if sigma <= 0 {
+		return src
+	}
+	const k = 4.0
+	b := src.Bounds()
+	sw := max(1, int(math.Round(float64(b.Dx())/k)))
+	sh := max(1, int(math.Round(float64(b.Dy())/k)))
+	small := imaging.Resize(src, sw, sh, imaging.Linear)
+	small = imaging.Blur(small, sigma/k)
+	return imaging.Resize(small, b.Dx(), b.Dy(), imaging.Linear)
+}
+
 // clippedImage 把 src 以 cover 模式填满 w×h（设备分辨率），并按矢量路径裁出圆角。
 func clippedImage(src image.Image, w, h, radius float64) image.Image {
 	filled := imaging.Fill(src, int(math.Round(w*renderScale)), int(math.Round(h*renderScale)), imaging.Center, imaging.Lanczos)
@@ -593,7 +633,8 @@ func renderAlbumCard(a album, outputPath string) error {
 	dc.Stroke()
 
 	// 3) 圆角封面 + 白描边
-	paste(dc, clippedImage(coverSrc, coverW, coverH, coverR), coverX, coverY)
+	//    cover_blur > 0 时先做高斯模糊：有的封面太露骨，直接原样发到群里不合适。
+	paste(dc, clippedCover(coverSrc, coverW, coverH, coverR, coverBlurSigma), coverX, coverY)
 	dc.SetLineWidth(1)
 	dc.SetColor(col("#ffffff", 0.86))
 	roundedRectPath(dc, coverX+0.5, coverY+0.5, coverW-1, coverH-1, coverR)
