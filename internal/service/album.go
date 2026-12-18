@@ -75,7 +75,30 @@ func (s *Service) AlbumDetail(ctx context.Context, prog ProgressFunc, req AlbumD
 		cfg.CDNHost = cli.CDNHost()
 	}
 
-	return toAlbumDetail(raw, cfg.CDNHost), nil
+	out := toAlbumDetail(raw, cfg.CDNHost)
+	if cfg.SimplifyChinese {
+		simplifyAlbumDetail(out)
+	}
+	return out, nil
+}
+
+// simplifyAlbumDetail 把作品详情里的繁体文字转成简体（原地修改）。
+// 与渲染路径用的是同一个开关：simplify_chinese。
+func simplifyAlbumDetail(d *AlbumDetail) {
+	if d == nil {
+		return
+	}
+	d.Name = utils.T2S(d.Name)
+	d.Description = utils.T2S(d.Description)
+	for i := range d.Tags {
+		d.Tags[i] = utils.T2S(d.Tags[i])
+	}
+	for i := range d.Author {
+		d.Author[i] = utils.T2S(d.Author[i])
+	}
+	for i := range d.Chapters {
+		d.Chapters[i].Name = utils.T2S(d.Chapters[i].Name)
+	}
 }
 
 // toAlbumDetail 把接口响应归一化成视图结构。
@@ -213,13 +236,37 @@ type CommentList struct {
 	FailedPages []int `json:"failed_pages,omitempty"`
 }
 
+// simplifyCommentList 把评论树里的繁体文字转成简体（原地修改，含楼中楼）。
+//
+// 挂在数据源头（AlbumComments）而不是渲染层：这样 get_album_comment 返回的
+// 数据与渲染出来的评论图都是简体。
+func simplifyCommentList(list []client.List) {
+	for i := range list {
+		c := &list[i]
+		c.Nickname = utils.T2S(c.Nickname)
+		c.Username = utils.T2S(c.Username)
+		c.Expinfo.LevelName = utils.T2S(c.Expinfo.LevelName)
+		c.Content = utils.T2SHTML(c.Content)
+		if c.Replys == nil {
+			continue
+		}
+		for j := range *c.Replys {
+			r := &(*c.Replys)[j]
+			r.Nickname = utils.T2S(r.Nickname)
+			r.Username = utils.T2S(r.Username)
+			r.Expinfo.LevelName = utils.T2S(r.Expinfo.LevelName)
+			r.Content = utils.T2SHTML(r.Content)
+		}
+	}
+}
+
 // AlbumComments 拉取作品评论。
 func (s *Service) AlbumComments(ctx context.Context, prog ProgressFunc, req AlbumCommentsRequest) (*CommentList, error) {
 	if req.AID <= 0 {
 		return nil, protocol.Errorf(protocol.CodeInvalidParams, "评论 aid 非法: %d", req.AID)
 	}
 
-	cli, _, err := s.ensureClient(ctx, prog)
+	cli, cfg, err := s.ensureClient(ctx, prog)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +274,10 @@ func (s *Service) AlbumComments(ctx context.Context, prog ProgressFunc, req Albu
 	first, err := cli.AlbumCommentsPage(ctx, req.AID, 1)
 	if err != nil {
 		return nil, err
+	}
+
+	if cfg.SimplifyChinese {
+		simplifyCommentList(first.List)
 	}
 
 	out := &CommentList{AID: req.AID, Total: first.TotalCount(), Comments: first.List, Pages: 1}
@@ -263,6 +314,9 @@ func (s *Service) AlbumComments(ctx context.Context, prog ProgressFunc, req Albu
 				Message: "第 " + itoa(p) + " 页抓取失败，已跳过",
 			})
 			continue
+		}
+		if cfg.SimplifyChinese {
+			simplifyCommentList(list.List)
 		}
 		out.Comments = append(out.Comments, list.List...)
 		out.Pages = p
@@ -335,20 +389,6 @@ func (s *Service) RenderAlbumDetailImage(ctx context.Context, prog ProgressFunc,
 	}
 	if len(detail.Chapters) > 0 {
 		card.Series = detail.Chapters[len(detail.Chapters)-1].Sort
-	}
-	// 界面文字（作品名/简介/标签/作者/章节名）大多是繁体，按配置转成简体。
-	if cfg.SimplifyChinese {
-		card.Name = utils.T2S(card.Name)
-		card.Desc = utils.T2S(card.Desc)
-		for i := range card.Tags {
-			card.Tags[i] = utils.T2S(card.Tags[i])
-		}
-		for i := range card.Author {
-			card.Author[i] = utils.T2S(card.Author[i])
-		}
-		for i := range card.Chapters {
-			card.Chapters[i] = utils.T2S(card.Chapters[i])
-		}
 	}
 
 	out := req.OutputPath
@@ -460,12 +500,6 @@ func (s *Service) toComment(
 
 	if c.Nickname == "" {
 		c.Nickname = trimUnicodeSpace(raw.Username)
-	}
-
-	if cfg.SimplifyChinese {
-		c.Nickname = utils.T2S(c.Nickname)
-		c.LevelName = utils.T2S(c.LevelName)
-		c.Content = utils.T2SHTML(c.Content)
 	}
 
 	if cfg.CDNHost != "" {
