@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -382,6 +383,9 @@ func (s *Service) RenderAlbumCommentImage(ctx context.Context, prog ProgressFunc
 	// 表情图先批量抓完再渲染：排版层没有网络，而且同一张贴纸会被很多人用，
 	// 去重后一次性下完比"边排版边下"少打很多次请求。
 	inline := s.fetchInlineImages(ctx, cfg, list.Comments, prog)
+	// 头像/勋章同理：toComment 里是串行 fetchAsset 的，冷缓存时 90 张要 40~50 秒。
+	// 这里先并发下完，后面 fetchAsset 直接命中缓存。
+	s.prefetchCommentAssets(ctx, cfg, list.Comments)
 	for i := range list.Comments {
 		comments = append(comments, s.toComment(ctx, cfg, &list.Comments[i], inline))
 	}
@@ -478,10 +482,71 @@ func (s *Service) fetchAsset(ctx context.Context, cfg *config.Config, rawURL, ki
 	}
 	dst := filepath.Join(cacheDir(cfg), kind+"_"+sanitizeOr(id, "x")+mediaExt(rawURL))
 
+	// 头像/勋章属于「有则更佳」的素材，缓存命中就直接用，不受 skip_existing 影响。
+	if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
+		return dst
+	}
+
 	if err := s.downloaderFor(cfg).Download(ctx, rawURL, dst); err != nil {
 		return ""
 	}
 	return dst
+}
+
+// assetPrefetchWorkers 并发预取头像/勋章的协程数。
+const assetPrefetchWorkers = 8
+
+// prefetchCommentAssets 并发预取评论区的头像与勋章。
+//
+// toComment 是按评论/回复顺序一张张 fetchAsset 的（串行）。冷缓存时 90 张头像
+// +勋章要 40~50 秒，而渲染本身才 10 秒 —— 先并发下完，后面 fetchAsset 直接命中
+// 缓存。失败不影响渲染（缺头像会退化成首字头像，缺勋章就不画）。
+func (s *Service) prefetchCommentAssets(ctx context.Context, cfg *config.Config, list []client.List) {
+	if cfg.CDNHost == "" || len(list) == 0 {
+		return
+	}
+	type assetTask struct{ url, kind, id string }
+	seen := make(map[string]bool)
+	tasks := make([]assetTask, 0, len(list)*2)
+	add := func(u, kind, id string) {
+		if u == "" || id == "" {
+			return
+		}
+		key := kind + "|" + id
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		tasks = append(tasks, assetTask{u, kind, id})
+	}
+	for i := range list {
+		c := &list[i]
+		add(client.BuildUserAvatarURL(cfg.CDNHost, c.Photo), "avatar", c.CID)
+		for _, b := range c.Expinfo.Badges {
+			add(client.BuildBadgeImageURL(cfg.CDNHost, b.Content), "badge", b.Id)
+		}
+		if c.Replys == nil {
+			continue
+		}
+		for j := range *c.Replys {
+			r := &(*c.Replys)[j]
+			add(client.BuildUserAvatarURL(cfg.CDNHost, r.Photo), "avatar", r.CID)
+			for _, b := range r.Expinfo.Badges {
+				add(client.BuildBadgeImageURL(cfg.CDNHost, b.Content), "badge", b.Id)
+			}
+		}
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	dl := make([]utils.DownloadTask, 0, len(tasks))
+	for _, t := range tasks {
+		dl = append(dl, utils.DownloadTask{
+			Url:  t.url,
+			Dist: filepath.Join(cacheDir(cfg), t.kind+"_"+sanitizeOr(t.id, "x")+mediaExt(t.url)),
+		})
+	}
+	s.downloaderFor(cfg).Batch(ctx, dl, assetPrefetchWorkers, nil)
 }
 
 // chapterNames 提取章节名列表。
